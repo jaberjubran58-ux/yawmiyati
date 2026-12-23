@@ -13,7 +13,8 @@ function fmtDate(d){if(!d)return '';const p=d.split('-');return p.length===3?(+p
 
 /* ---------- سعر الدولار (المصدر: الليرة اليوم sp-today.com) ---------- */
 const USD_SRC='https://sp-today.com/currency/us-dollar';
-let usdBusy=false,usdMsg='',convUsdVal='',convSypVal='';
+const USD_SRC_EN='https://sp-today.com/en/currency/us-dollar';
+let usdBusy=false,usdMsg='',usdMsgKind='',usdLastTry=0,convUsdVal='',convSypVal='';
 function usdRate(){return (typeof S!=='undefined'&&S.usd&&+S.usd.buy>0&&+S.usd.sell>0)?S.usd:null;}
 function fmtUSD(n){const v=Math.round((+n||0)*100)/100;return '$'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
 function toUSD(amount,cur){const r=usdRate();amount=+amount||0;
@@ -28,44 +29,110 @@ function sumsEquivText(m){let total=0,has=false;
 function fmtDateTime(iso){if(!iso)return '';const d=new Date(iso);if(isNaN(d))return '';
   return d.getDate()+' '+MONTHS[d.getMonth()]+' '+d.getFullYear()+'، الساعة '+
     String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+function normalizeUsdText(text){
+  let t=String(text||'');
+  /* أرقام عربية مشرقية ومغربية، وفاصلة عشرية عربية */
+  t=t.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+     .replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+     .replace(/٫/g,'.').replace(/٬/g,'');
+  /* كيانات HTML الشائعة ثم إزالة الوسوم حتى لا تقطع الأرقام عن عناوينها */
+  t=t.replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&')
+     .replace(/&#(\d+);/g,(m,n)=>String.fromCharCode(+n))
+     .replace(/<[^>]*>/g,' ');
+  /* فاصلة الآلاف تُحذف، والفاصلة العشرية (رقم أو رقمان بعدها) تصير نقطة */
+  t=t.replace(/(\d),(?=\d{3}(?:\D|$))/g,'$1')
+     .replace(/(\d),(?=\d{1,2}(?:\D|$))/g,'$1.');
+  return t.replace(/[ \t\r\n]+/g,' ');
+}
+function validUsdRate(buy,sell){
+  buy=parseFloat(buy);sell=parseFloat(sell);
+  if(!(buy>0&&sell>0))return null;
+  /* إن جاء الرقمان بالليرة القديمة (مثل 14300/14500) نحوّلهما للجديدة */
+  if(buy>=5000&&sell>=5000){buy/=100;sell/=100;}
+  if(buy>=50&&buy<=1000&&sell>=buy&&sell<=1000&&sell-buy<=Math.max(10,buy*0.25))
+    return{buy:Math.round(buy*100)/100,sell:Math.round(sell*100)/100};
+  return null;
+}
 function parseUsdRate(text){
   if(!text)return null;
-  const t=String(text).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/,/g,'');
+  const t=normalizeUsdText(text);
+  const N='([0-9]+(?:\\.[0-9]+)?)';
   const pats=[
-    /شراء[^0-9]{0,40}([0-9]+(?:\.[0-9]+)?)\s*ل\.س جديدة[\s\S]{0,120}?(?:بيع|مبيع)[^0-9]{0,40}([0-9]+(?:\.[0-9]+)?)\s*ل\.س جديدة/,
-    /1\s*USD\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*ل\.س جديدة\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*ل\.س جديدة/,
-    /Buy[^0-9]{0,40}([0-9]+(?:\.[0-9]+)?)\s*SYP \(new\)[\s\S]{0,120}?Sell[^0-9]{0,40}([0-9]+(?:\.[0-9]+)?)\s*SYP \(new\)/i,
-    /"buy(?:Price)?"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?[\s\S]{0,200}?"sell(?:Price)?"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?/
+    /* شراء 143.00 ل.س جديدة ... بيع/مبيع 145.00 ل.س جديدة */
+    new RegExp('شراء[^0-9]{0,60}'+N+'\\s*ل\\.س جديدة[\\s\\S]{0,160}?(?:بيع|مبيع)[^0-9]{0,60}'+N+'\\s*ل\\.س جديدة'),
+    /* Buy 143.00 SYP (new) ... Sell 145.00 SYP (new) */
+    new RegExp('Buy[^0-9]{0,60}'+N+'\\s*SYP \\(new\\)[\\s\\S]{0,160}?Sell[^0-9]{0,60}'+N+'\\s*SYP \\(new\\)','i'),
+    /* جدول التحويل: 1 USD | 143.00 ل.س جديدة | 145.00 ل.س جديدة */
+    new RegExp('1\\s*USD\\s*\\|?\\s*'+N+'\\s*(?:ل\\.س جديدة|SYP \\(new\\))\\s*\\|?\\s*'+N+'\\s*(?:ل\\.س جديدة|SYP \\(new\\))','i'),
+    /* صياغة الأسئلة الشائعة: 143.00 ليرة جديدة (14300 قديمة) للشراء و145.00 ... للبيع */
+    new RegExp(N+'\\s*(?:ليرة جديدة|new SYP)[^0-9]{0,40}(?:\\(?[0-9]+\\s*(?:قديمة|old)\\)?)?\\s*(?:للشراء|for buying)[\\s\\S]{0,80}?'+N+'\\s*(?:ليرة جديدة|new SYP)[^0-9]{0,40}(?:\\(?[0-9]+\\s*(?:قديمة|old)\\)?)?\\s*(?:للبيع|للمبيع|for selling)','i'),
+    /* شراء/مبيع بلا لاحقة عملة، وبينهما مسافة قصيرة */
+    new RegExp('شراء[^0-9]{0,30}'+N+'[\\s\\S]{0,120}?(?:بيع|مبيع)[^0-9]{0,30}'+N),
+    new RegExp('\\bBuy\\b[^0-9]{0,30}'+N+'[\\s\\S]{0,120}?\\bSell\\b[^0-9]{0,30}'+N,'i'),
+    /* بيانات JSON مضمّنة في الصفحة */
+    new RegExp('"buy(?:Price|Rate|_price|_rate)?"\\s*:\\s*"?'+N+'"?[\\s\\S]{0,240}?"sell(?:Price|Rate|_price|_rate)?"\\s*:\\s*"?'+N+'"?','i'),
+    new RegExp('"buying"\\s*:\\s*"?'+N+'"?[\\s\\S]{0,240}?"selling"\\s*:\\s*"?'+N+'"?','i')
   ];
   for(const p of pats){const m=t.match(p);if(!m)continue;
-    const buy=parseFloat(m[1]),sell=parseFloat(m[2]);
-    if(buy>=50&&buy<=1000&&sell>=buy&&sell<=1000&&sell-buy<=buy*0.25)return{buy,sell};}
+    const r=validUsdRate(m[1],m[2]);if(r)return r;}
   return null;
+}
+/* مسارات القراءة: المصدر نفسه «الليرة اليوم» دائماً، لكن القراءة المباشرة
+   من المتصفح محجوبة بـCORS وقارئ Jina لا يرسل ترويسات CORS، فنجرّب عدة
+   وسطاء قراءة عامين بلا مفتاح بالتوازي وأول قراءة صحيحة تفوز. */
+function usdAttempts(){
+  const bust='?_='+Date.now();
+  const ar=USD_SRC+bust, en=USD_SRC_EN+bust, enc=encodeURIComponent;
+  return [
+    {via:'allorigins', url:'https://api.allorigins.win/raw?url='+enc(ar)},
+    {via:'cors-worker', url:'https://test.cors.workers.dev/?'+ar},
+    {via:'allorigins-json', url:'https://api.allorigins.win/get?url='+enc(ar), unwrap:true},
+    {via:'cors-lol', url:'https://api.cors.lol/?url='+enc(ar)},
+    {via:'jina', url:'https://r.jina.ai/'+USD_SRC},
+    {via:'direct', url:ar},
+    {via:'allorigins-en', url:'https://api.allorigins.win/raw?url='+enc(en)},
+    {via:'cors-anywhere', url:'https://cors-anywhere.com/'+ar},
+    {via:'whateverorigin', url:'https://www.whateverorigin.org/get?url='+enc(ar), unwrap:true}
+  ];
+}
+async function tryUsdAttempt(a,controllers){
+  const ctl=new AbortController();controllers.push(ctl);
+  const timer=setTimeout(()=>ctl.abort(),12000);
+  try{
+    const res=await fetch(a.url,{cache:'no-store',signal:ctl.signal});
+    if(!res.ok)return null;
+    let text=await res.text();
+    if(a.unwrap){try{const j=JSON.parse(text);text=j.contents||j.content||text;}catch(e){}}
+    const rate=parseUsdRate(text);
+    return rate?{rate,via:a.via}:null;
+  }catch(e){return null;}
+  finally{clearTimeout(timer);}
 }
 async function fetchUsd(){
   if(usdBusy)return;
-  usdBusy=true;usdMsg='جارٍ جلب السعر الحي من «الليرة اليوم»…';
+  usdBusy=true;usdLastTry=Date.now();
+  usdMsg='جارٍ جلب السعر الحي من «الليرة اليوم»…';usdMsgKind='';
   if(view==='home')render();
-  /* الجلب المباشر من صفحة المصدر، وعند حجب المتصفح للقراءة عبر CORS
-     نجرّب قارئاً عاماً يعيد نص الصفحة نفسها. لا مفتاح ولا تسجيل. */
-  const urls=[USD_SRC,'https://r.jina.ai/'+USD_SRC];
-  let got=null;
-  for(const u of urls){
-    try{
-      const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),14000);
-      const res=await fetch(u,{cache:'no-store',signal:ctl.signal});
-      clearTimeout(timer);
-      if(!res.ok)continue;
-      got=parseUsdRate(await res.text());
-      if(got)break;
-    }catch(e){/* نجرّب البديل ثم الإدخال اليدوي */}
-  }
+  const controllers=[], attempts=usdAttempts();
+  const got=await new Promise(resolve=>{
+    let pending=attempts.length, done=false;
+    attempts.forEach(a=>{
+      tryUsdAttempt(a,controllers).then(r=>{
+        if(done)return;
+        if(r){done=true;controllers.forEach(c=>{try{c.abort();}catch(e){}});resolve(r);}
+        else if(--pending<=0){done=true;resolve(null);}
+      });
+    });
+  });
   usdBusy=false;
   if(got){
-    S.usd={buy:got.buy,sell:got.sell,updatedAt:new Date().toISOString(),source:'live'};
-    usdMsg='';save();
+    S.usd={buy:got.rate.buy,sell:got.rate.sell,updatedAt:new Date().toISOString(),source:'live',via:got.via};
+    usdMsg='تم تحديث السعر الآن من «الليرة اليوم» ✓';usdMsgKind='green';save();
   }else{
-    usdMsg='تعذّر الجلب الحي الآن (قد يكون الاتصال أو حجب القراءة من المصدر). السعر المحفوظ لم يتغيّر، وتقدر تدخل السعر يدوياً بضغطة «إدخال يدوي» أو تحاول التحديث لاحقاً.';
+    const r=usdRate();
+    usdMsgKind='amber';
+    usdMsg=r?('تعذّر الجلب الحي الآن، فالسعر الظاهر هو آخر سعر محفوظ من '+fmtDateTime(r.updatedAt)+' وليس بالضرورة أحدث سعر. جرّب «تحديث السعر» بعد قليل أو أدخله يدوياً.')
+            :'تعذّر الجلب الحي الآن ولم يُحفظ أي سعر بعد. تأكد من الاتصال وجرّب «تحديث السعر» مرة أخرى، أو أدخل السعر يدوياً.';
   }
   if(view==='home')render();
 }
@@ -76,7 +143,7 @@ function usdCard(){
       <div class="usdval"><div class="lbl">شراء</div><div class="v">${fmt(r.buy,'SYP')}</div><div class="sub">ل.س جديدة</div></div>
       <div class="usdval"><div class="lbl">مبيع</div><div class="v">${fmt(r.sell,'SYP')}</div><div class="sub">ل.س جديدة</div></div>
     </div>
-    <div class="usdmeta">آخر تحديث: ${fmtDateTime(r.updatedAt)} (${r.source==='manual'?'إدخال يدوي':'جلب حي'})<br>
+    <div class="usdmeta">آخر تحديث ناجح: ${fmtDateTime(r.updatedAt)} (${r.source==='manual'?'إدخال يدوي':'جلب حي من «الليرة اليوم»'})${(Date.now()-new Date(r.updatedAt).getTime()>3*60*60*1000)?'<br>هذا السعر قد لا يكون أحدث سعر الآن — اضغط «تحديث السعر».':''}<br>
     المصدر: «الليرة اليوم» <a href="${USD_SRC}" target="_blank" rel="noopener">sp-today.com</a> — التحويلات في التطبيق تقريبية بهذا السعر.</div>
     <div class="usdconv">
       <div><label>دولار $</label><input id="conv-usd" type="number" inputmode="decimal" min="0" step="any" value="${esc(convUsdVal)}" placeholder="100" oninput="convFrom('usd')"></div>
@@ -88,7 +155,7 @@ function usdCard(){
   return `<div class="usdcard">
     <div class="usdhead"><span>💵 سعر الدولار</span><span class="badge navy">الليرة اليوم</span></div>
     ${body}
-    ${usdMsg?`<div class="alert amber" style="margin:10px 0 0">${esc(usdMsg)}</div>`:''}
+    ${usdMsg?`<div class="alert ${usdMsgKind==='green'?'green':'amber'}" style="margin:10px 0 0">${esc(usdMsg)}</div>`:''}
     <div class="usdbtns">
       <button class="btn primary" ${usdBusy?'disabled':''} onclick="fetchUsd()">${usdBusy?'جارٍ التحديث…':'🔄 تحديث السعر'}</button>
       <button class="btn ghost" onclick="usdForm()">✏️ إدخال يدوي</button>
@@ -117,7 +184,7 @@ function saveUsdManual(){
   if(!(buy>0&&sell>0)){alert('اكتب سعري الشراء والمبيع.');return;}
   if(sell<buy){alert('سعر المبيع عادة أعلى من الشراء أو يساويه. راجع الرقمين.');return;}
   S.usd={buy,sell,updatedAt:new Date().toISOString(),source:'manual'};
-  usdMsg='';save();closeSheet();render();
+  usdMsg='حُفظ السعر اليدوي ✓';usdMsgKind='green';save();closeSheet();render();
 }
 function updConv(amountId,curId,fixedCur){
   const el=$('#conv-hint');if(!el)return;
@@ -532,9 +599,9 @@ $('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeSheet();}
 
 render();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
-/* تحديث حي تلقائي عند الفتح إن لم يوجد سعر أو مرّت ساعة على آخر تحديث */
-(function(){
-  const r=usdRate();
-  const age=r&&r.updatedAt?Date.now()-new Date(r.updatedAt).getTime():Infinity;
-  if((!r||age>60*60*1000)&&navigator.onLine!==false)fetchUsd();
-})();
+/* تحديث حي تلقائي عند كل فتح للتطبيق، وعند العودة إليه أو رجوع الاتصال */
+if(navigator.onLine!==false)fetchUsd();
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible'&&navigator.onLine!==false&&Date.now()-usdLastTry>5*60*1000)fetchUsd();
+});
+window.addEventListener('online',()=>{if(Date.now()-usdLastTry>60*1000)fetchUsd();});

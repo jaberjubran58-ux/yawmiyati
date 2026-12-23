@@ -11,6 +11,123 @@ const CUR={'SYP':'ل.س','USD':'$'};
 function fmt(n,cur){return (Math.round((+n||0)*100)/100).toLocaleString('en-US')+' '+(CUR[cur]||cur||'ل.س');}
 function fmtDate(d){if(!d)return '';const p=d.split('-');return p.length===3?(+p[2])+' '+MONTHS[+p[1]-1]+' '+p[0]:d;}
 
+/* ---------- سعر الدولار (المصدر: الليرة اليوم sp-today.com) ---------- */
+const USD_SRC='https://sp-today.com/currency/us-dollar';
+let usdBusy=false,usdMsg='',convUsdVal='',convSypVal='';
+function usdRate(){return (typeof S!=='undefined'&&S.usd&&+S.usd.buy>0&&+S.usd.sell>0)?S.usd:null;}
+function fmtUSD(n){const v=Math.round((+n||0)*100)/100;return '$'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function toUSD(amount,cur){const r=usdRate();amount=+amount||0;
+  if(cur==='USD')return amount;
+  return r?amount/r.sell:null;}
+function equivText(amount,cur){const r=usdRate();amount=+amount||0;
+  if(!r||!amount)return '';
+  return cur==='USD'?'≈ '+fmt(amount*r.buy,'SYP'):'≈ '+fmtUSD(amount/r.sell);}
+function sumsEquivText(m){let total=0,has=false;
+  for(const c of Object.keys(m)){const v=toUSD(m[c],c);if(v===null)return '';total+=v;has=true;}
+  return has?'≈ '+fmtUSD(total):'';}
+function fmtDateTime(iso){if(!iso)return '';const d=new Date(iso);if(isNaN(d))return '';
+  return d.getDate()+' '+MONTHS[d.getMonth()]+' '+d.getFullYear()+'، الساعة '+
+    String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+function parseUsdRate(text){
+  if(!text)return null;
+  const t=String(text).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/,/g,'');
+  const pats=[
+    /شراء[^0-9]{0,40}([0-9]+(?:\.[0-9]+)?)\s*ل\.س جديدة[\s\S]{0,120}?(?:بيع|مبيع)[^0-9]{0,40}([0-9]+(?:\.[0-9]+)?)\s*ل\.س جديدة/,
+    /1\s*USD\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*ل\.س جديدة\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*ل\.س جديدة/,
+    /Buy[^0-9]{0,40}([0-9]+(?:\.[0-9]+)?)\s*SYP \(new\)[\s\S]{0,120}?Sell[^0-9]{0,40}([0-9]+(?:\.[0-9]+)?)\s*SYP \(new\)/i,
+    /"buy(?:Price)?"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?[\s\S]{0,200}?"sell(?:Price)?"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?/
+  ];
+  for(const p of pats){const m=t.match(p);if(!m)continue;
+    const buy=parseFloat(m[1]),sell=parseFloat(m[2]);
+    if(buy>=50&&buy<=1000&&sell>=buy&&sell<=1000&&sell-buy<=buy*0.25)return{buy,sell};}
+  return null;
+}
+async function fetchUsd(){
+  if(usdBusy)return;
+  usdBusy=true;usdMsg='جارٍ جلب السعر الحي من «الليرة اليوم»…';
+  if(view==='home')render();
+  /* الجلب المباشر من صفحة المصدر، وعند حجب المتصفح للقراءة عبر CORS
+     نجرّب قارئاً عاماً يعيد نص الصفحة نفسها. لا مفتاح ولا تسجيل. */
+  const urls=[USD_SRC,'https://r.jina.ai/'+USD_SRC];
+  let got=null;
+  for(const u of urls){
+    try{
+      const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),14000);
+      const res=await fetch(u,{cache:'no-store',signal:ctl.signal});
+      clearTimeout(timer);
+      if(!res.ok)continue;
+      got=parseUsdRate(await res.text());
+      if(got)break;
+    }catch(e){/* نجرّب البديل ثم الإدخال اليدوي */}
+  }
+  usdBusy=false;
+  if(got){
+    S.usd={buy:got.buy,sell:got.sell,updatedAt:new Date().toISOString(),source:'live'};
+    usdMsg='';save();
+  }else{
+    usdMsg='تعذّر الجلب الحي الآن (قد يكون الاتصال أو حجب القراءة من المصدر). السعر المحفوظ لم يتغيّر، وتقدر تدخل السعر يدوياً بضغطة «إدخال يدوي» أو تحاول التحديث لاحقاً.';
+  }
+  if(view==='home')render();
+}
+function usdCard(){
+  const r=usdRate();
+  const body=r?`
+    <div class="usdvals">
+      <div class="usdval"><div class="lbl">شراء</div><div class="v">${fmt(r.buy,'SYP')}</div><div class="sub">ل.س جديدة</div></div>
+      <div class="usdval"><div class="lbl">مبيع</div><div class="v">${fmt(r.sell,'SYP')}</div><div class="sub">ل.س جديدة</div></div>
+    </div>
+    <div class="usdmeta">آخر تحديث: ${fmtDateTime(r.updatedAt)} (${r.source==='manual'?'إدخال يدوي':'جلب حي'})<br>
+    المصدر: «الليرة اليوم» <a href="${USD_SRC}" target="_blank" rel="noopener">sp-today.com</a> — التحويلات في التطبيق تقريبية بهذا السعر.</div>
+    <div class="usdconv">
+      <div><label>دولار $</label><input id="conv-usd" type="number" inputmode="decimal" min="0" step="any" value="${esc(convUsdVal)}" placeholder="100" oninput="convFrom('usd')"></div>
+      <div class="usdarrow">⇄</div>
+      <div><label>ليرة سورية جديدة</label><input id="conv-syp" type="number" inputmode="decimal" min="0" step="any" value="${esc(convSypVal)}" placeholder="${Math.round(100*r.buy).toLocaleString('en-US')}" oninput="convFrom('syp')"></div>
+    </div>`
+  :`<div class="usdmeta">لا يوجد سعر محفوظ بعد. اضغط «تحديث السعر» لجلبه حياً من «الليرة اليوم» (sp-today.com)، أو أدخله يدوياً.<br>
+    المصدر: <a href="${USD_SRC}" target="_blank" rel="noopener">sp-today.com</a></div>`;
+  return `<div class="usdcard">
+    <div class="usdhead"><span>💵 سعر الدولار</span><span class="badge navy">الليرة اليوم</span></div>
+    ${body}
+    ${usdMsg?`<div class="alert amber" style="margin:10px 0 0">${esc(usdMsg)}</div>`:''}
+    <div class="usdbtns">
+      <button class="btn primary" ${usdBusy?'disabled':''} onclick="fetchUsd()">${usdBusy?'جارٍ التحديث…':'🔄 تحديث السعر'}</button>
+      <button class="btn ghost" onclick="usdForm()">✏️ إدخال يدوي</button>
+    </div>
+  </div>`;
+}
+function convFrom(side){
+  const r=usdRate();if(!r)return;
+  const u=$('#conv-usd'),s=$('#conv-syp');if(!u||!s)return;
+  if(side==='usd'){convUsdVal=u.value;const v=parseFloat(u.value);
+    convSypVal=v>0?String(Math.round(v*r.buy*100)/100):'';s.value=convSypVal;}
+  else{convSypVal=s.value;const v=parseFloat(s.value);
+    convUsdVal=v>0?String(Math.round(v/r.sell*100)/100):'';u.value=convUsdVal;}
+}
+function usdForm(){
+  const r=usdRate();
+  openSheet(`<h3>💵 سعر الدولار — إدخال يدوي</h3>
+  <p style="color:var(--muted);margin:0">بالليرة السورية الجديدة، كما في «الليرة اليوم» (sp-today.com). يُحفظ مع تاريخه ويُستعمل في التحويلات حتى ينجح تحديث حي.</p>
+  <div class="two"><div><label>شراء</label><input id="f-usdbuy" type="number" inputmode="decimal" min="0" step="any" value="${r?r.buy:''}" placeholder="142"></div>
+  <div><label>مبيع</label><input id="f-usdsell" type="number" inputmode="decimal" min="0" step="any" value="${r?r.sell:''}" placeholder="144"></div></div>
+  <div class="btnrow"><button class="btn ghost" onclick="closeSheet()">إلغاء</button>
+  <button class="btn primary" onclick="saveUsdManual()">حفظ السعر</button></div>`);
+}
+function saveUsdManual(){
+  const buy=parseFloat($('#f-usdbuy').value),sell=parseFloat($('#f-usdsell').value);
+  if(!(buy>0&&sell>0)){alert('اكتب سعري الشراء والمبيع.');return;}
+  if(sell<buy){alert('سعر المبيع عادة أعلى من الشراء أو يساويه. راجع الرقمين.');return;}
+  S.usd={buy,sell,updatedAt:new Date().toISOString(),source:'manual'};
+  usdMsg='';save();closeSheet();render();
+}
+function updConv(amountId,curId,fixedCur){
+  const el=$('#conv-hint');if(!el)return;
+  const amount=parseFloat(($('#'+amountId)||{}).value);
+  const cur=fixedCur||(($('#'+curId)||{}).value);
+  if(!(amount>0)){el.textContent='';return;}
+  el.textContent=usdRate()?('يعادل تقريباً '+equivText(amount,cur).replace('≈ ','')+' بسعر الدولار المحفوظ')
+    :'لا سعر دولار محفوظ بعد — حدّثه من الرئيسية لتظهر المعادلة.';
+}
+
 function seed(){return {
   incomeCats:['راتب','عمل إضافي','مساعدة','بيع','غيره'],
   expenseCats:['بيت','أكل وشرب','مواصلات','صحة ودواء','كنيسة','أقساط وفواتير','لبس','غيره'],
@@ -20,12 +137,13 @@ function seed(){return {
     {id:uid(),name:'بيزوكاند',time:'22:00',note:'مساءً'},
     {id:uid(),name:'أملودبين',time:'22:00',note:'مساءً'}
   ],
-  medLog:{}, measures:[], notes:[]
+  medLog:{}, measures:[], notes:[], usd:null
 };}
 let S;
 try{S=JSON.parse(localStorage.getItem(KEY))||seed();}catch(e){S=seed();}
 ['incomeCats','expenseCats','tx','debts','meds','measures','notes'].forEach(k=>{if(!Array.isArray(S[k]))S[k]=seed()[k];});
 if(!S.medLog||typeof S.medLog!=='object')S.medLog={};
+if(!S.usd||!(+S.usd.buy>0&&+S.usd.sell>0))S.usd=null;
 function save(){localStorage.setItem(KEY,JSON.stringify(S));}
 save();
 
@@ -62,11 +180,14 @@ function backBtn(){return `<button class="back" onclick="go('home')">→ رجو�
 function viewHome(){
   const inc=sumsBy(monthTx('in')),out=sumsBy(monthTx('out'));
   const curs=[...new Set([...Object.keys(inc),...Object.keys(out)])];
-  const rest=curs.length?curs.map(c=>fmt((inc[c]||0)-(out[c]||0),c)).join(' + '):fmt(0,'SYP');
+  const restMap={};curs.forEach(c=>restMap[c]=(inc[c]||0)-(out[c]||0));
+  const rest=curs.length?curs.map(c=>fmt(restMap[c],c)).join(' + '):fmt(0,'SYP');
   const mine=S.debts.filter(d=>d.dir==='mine'&&!debtDone(d));
   const theirs=S.debts.filter(d=>d.dir==='theirs'&&!debtDone(d));
-  const mineSum=sumsText(sumsBy(mine.map(d=>({amount:debtLeft(d),currency:d.currency}))));
-  const theirsSum=sumsText(sumsBy(theirs.map(d=>({amount:debtLeft(d),currency:d.currency}))));
+  const mineMap=sumsBy(mine.map(d=>({amount:debtLeft(d),currency:d.currency})));
+  const theirsMap=sumsBy(theirs.map(d=>({amount:debtLeft(d),currency:d.currency})));
+  const mineSum=sumsText(mineMap)+(sumsEquivText(mineMap)?' ('+sumsEquivText(mineMap)+')':'');
+  const theirsSum=sumsText(theirsMap)+(sumsEquivText(theirsMap)?' ('+sumsEquivText(theirsMap)+')':'');
   let alerts='';
   S.debts.filter(d=>!debtDone(d)&&d.due).sort((a,b)=>a.due<b.due?-1:1).forEach(d=>{
     const dd=daysTo(d.due);
@@ -81,10 +202,11 @@ function viewHome(){
       <span class="badge ${log[m.id]?'green':'amber'}">${log[m.id]?'أخذته':'لسّا'}</span>
     </div>`).join(''):'';
   return `${monthBar()}
+  ${usdCard()}
   <div class="sum">
-    <div class="box"><div class="lbl">المدخول</div><div class="val in">${sumsText(inc)}</div></div>
-    <div class="box"><div class="lbl">المصروف</div><div class="val out">${sumsText(out)}</div></div>
-    <div class="box"><div class="lbl">الباقي</div><div class="val">${rest}</div><div class="sub">مدخول ناقص مصروف</div></div>
+    <div class="box"><div class="lbl">المدخول</div><div class="val in">${sumsText(inc)}</div>${sumsEquivText(inc)?`<div class="sub">${sumsEquivText(inc)}</div>`:''}</div>
+    <div class="box"><div class="lbl">المصروف</div><div class="val out">${sumsText(out)}</div>${sumsEquivText(out)?`<div class="sub">${sumsEquivText(out)}</div>`:''}</div>
+    <div class="box"><div class="lbl">الباقي</div><div class="val">${rest}</div><div class="sub">مدخول ناقص مصروف${sumsEquivText(restMap)?' — '+sumsEquivText(restMap):''}</div></div>
   </div>
   ${alerts}
   <div class="grid">
@@ -106,10 +228,11 @@ function viewTx(type){
   let shown=list;
   if(filterCat!=='الكل')shown=shown.filter(t=>t.cat===filterCat);
   if(query)shown=shown.filter(t=>(t.cat+' '+(t.note||'')+' '+t.amount).includes(query));
-  const total=sumsText(sumsBy(list));
+  const totalMap=sumsBy(list);
+  const total=sumsText(totalMap);
   return `${backBtn()}<h2 class="page">${type==='in'?'💰 المدخول':'🧾 المصروف'}</h2>${monthBar()}
-  <div class="totals"><div class="line"><span>مجموع الشهر</span><b>${total}</b></div>
-  ${Object.keys(byCat).map(c=>`<div class="line"><span>${esc(c)}</span><span>${sumsText(byCat[c])}</span></div>`).join('')||'<div class="line"><span>لا شيء بعد في هذا الشهر</span></div>'}</div>
+  <div class="totals"><div class="line"><span>مجموع الشهر</span><b>${total}${sumsEquivText(totalMap)?' <span class="eq">'+sumsEquivText(totalMap)+'</span>':''}</b></div>
+  ${Object.keys(byCat).map(c=>`<div class="line"><span>${esc(c)}</span><span>${sumsText(byCat[c])}${sumsEquivText(byCat[c])?' <span class="eq">'+sumsEquivText(byCat[c])+'</span>':''}</span></div>`).join('')||'<div class="line"><span>لا شيء بعد في هذا الشهر</span></div>'}</div>
   <button class="addbtn" onclick="txForm('${type}')">${type==='in'?'+ أضف مدخولاً':'+ أضف مصروفاً'}</button>
   <input class="search" placeholder="ابحث بالسبب أو الملاحظة أو المبلغ…" value="${esc(query)}" oninput="query=this.value;renderKeep(this)">
   <div class="chips">${['الكل',...cats].map(c=>`<button class="chip ${filterCat===c?'on':''}" onclick="filterCat='${esc(c)}';render()">${esc(c)}</button>`).join('')}
@@ -117,7 +240,7 @@ function viewTx(type){
   ${shown.length?shown.map(t=>`<div class="row"><div class="grow">
     <div class="t">${esc(t.cat)}</div>
     <div class="s">${fmtDate(t.date)}${t.note?' — '+esc(t.note):''}</div></div>
-    <div class="amt ${type}">${type==='in'?'+':'−'}${fmt(t.amount,t.currency)}</div>
+    <div><div class="amt ${type}">${type==='in'?'+':'−'}${fmt(t.amount,t.currency)}</div>${equivText(t.amount,t.currency)?`<div class="eq">${equivText(t.amount,t.currency)}</div>`:''}</div>
     <button class="iconbtn" onclick="txForm('${type}','${t.id}')">✏️</button>
     <button class="iconbtn" onclick="delTx('${t.id}')">🗑️</button></div>`).join('')
   :'<div class="empty">لا يوجد شيء هنا بعد.<br>اضغط زر الإضافة وسجّل أول واحد.</div>'}`;
@@ -129,12 +252,14 @@ function txForm(type,id){
   openSheet(`<h3>${t?'تعديل':'إضافة'} ${type==='in'?'مدخول':'مصروف'}</h3>
   <label>${type==='in'?'مصدر الدخل':'مكان / سبب الصرف'}</label>
   <select id="f-cat">${cats.map(c=>`<option ${t&&t.cat===c?'selected':''}>${esc(c)}</option>`).join('')}</select>
-  <div class="two"><div><label>المبلغ</label><input id="f-amount" type="number" inputmode="decimal" min="0" step="any" value="${t?t.amount:''}" placeholder="0"></div>
-  <div><label>العملة</label><select id="f-cur"><option value="SYP" ${!t||t.currency==='SYP'?'selected':''}>ليرة سورية</option><option value="USD" ${t&&t.currency==='USD'?'selected':''}>دولار $</option></select></div></div>
+  <div class="two"><div><label>المبلغ</label><input id="f-amount" type="number" inputmode="decimal" min="0" step="any" value="${t?t.amount:''}" placeholder="0" oninput="updConv('f-amount','f-cur')"></div>
+  <div><label>العملة</label><select id="f-cur" onchange="updConv('f-amount','f-cur')"><option value="SYP" ${!t||t.currency==='SYP'?'selected':''}>ليرة سورية</option><option value="USD" ${t&&t.currency==='USD'?'selected':''}>دولار $</option></select></div></div>
+  <div id="conv-hint" class="convhint"></div>
   <label>التاريخ</label><input id="f-date" type="date" value="${t?t.date:today()}">
   <label>ملاحظة (اختياري)</label><input id="f-note" value="${t?esc(t.note||''):''}" placeholder="مثلاً: راتب شهر…">
   <div class="btnrow"><button class="btn ghost" onclick="closeSheet()">إلغاء</button>
   <button class="btn primary" onclick="saveTx('${type}','${id||''}')">حفظ</button></div>`);
+  updConv('f-amount','f-cur');
 }
 function saveTx(type,id){
   const amount=parseFloat($('#f-amount').value);
@@ -170,8 +295,10 @@ function delCat(type,c){if(!confirm('حذف قسم «'+c+'»؟ السجلات ا
 /* ---------- الإدانة والاستدانة ---------- */
 function viewDebts(){
   const mine=S.debts.filter(d=>d.dir==='mine'),theirs=S.debts.filter(d=>d.dir==='theirs');
-  const mineLeft=sumsText(sumsBy(mine.filter(d=>!debtDone(d)).map(d=>({amount:debtLeft(d),currency:d.currency}))));
-  const theirsLeft=sumsText(sumsBy(theirs.filter(d=>!debtDone(d)).map(d=>({amount:debtLeft(d),currency:d.currency}))));
+  const mineLeftMap=sumsBy(mine.filter(d=>!debtDone(d)).map(d=>({amount:debtLeft(d),currency:d.currency})));
+  const theirsLeftMap=sumsBy(theirs.filter(d=>!debtDone(d)).map(d=>({amount:debtLeft(d),currency:d.currency})));
+  const mineLeft=sumsText(mineLeftMap);
+  const theirsLeft=sumsText(theirsLeftMap);
   let list=S.debts.slice().sort((a,b)=>(debtDone(a)-debtDone(b))||(a.due||'9999')<(b.due||'9999')?-1:1);
   if(debtTab==='mine')list=list.filter(d=>d.dir==='mine');
   if(debtTab==='theirs')list=list.filter(d=>d.dir==='theirs');
@@ -179,8 +306,8 @@ function viewDebts(){
   if(query)list=list.filter(d=>(d.name+' '+(d.reason||'')).includes(query));
   return `${backBtn()}<h2 class="page">🤝 الإدانة والاستدانة</h2>
   <div class="sum" style="grid-template-columns:1fr 1fr">
-    <div class="box"><div class="lbl">لي عند الناس (الباقي)</div><div class="val in">${mineLeft}</div></div>
-    <div class="box"><div class="lbl">عليّ للناس (الباقي)</div><div class="val out">${theirsLeft}</div></div>
+    <div class="box"><div class="lbl">لي عند الناس (الباقي)</div><div class="val in">${mineLeft}</div>${sumsEquivText(mineLeftMap)?`<div class="sub">${sumsEquivText(mineLeftMap)}</div>`:''}</div>
+    <div class="box"><div class="lbl">عليّ للناس (الباقي)</div><div class="val out">${theirsLeft}</div>${sumsEquivText(theirsLeftMap)?`<div class="sub">${sumsEquivText(theirsLeftMap)}</div>`:''}</div>
   </div>
   <button class="addbtn" onclick="debtForm()">+ أضف ديناً</button>
   <input class="search" placeholder="ابحث باسم الدائن أو المدين أو السبب…" value="${esc(query)}" oninput="query=this.value;renderKeep(this)">
@@ -190,7 +317,7 @@ function viewDebts(){
       :d.due?(dd<0?`<span class="badge red">تأخّر ${-dd} يوم</span>`:dd<=7?`<span class="badge amber">الاستحقاق ${dd===0?'اليوم':dd===1?'غداً':'بعد '+dd+' أيام'}</span>`:`<span class="badge navy">الاستحقاق ${fmtDate(d.due)}</span>`):'';
     return `<div class="row"><div class="grow">
     <div class="t">${d.dir==='mine'?'لي عند':'عليّ لـ'} ${esc(d.name)} ${dueBadge}</div>
-    <div class="s">المبلغ ${fmt(d.amount,d.currency)}${paid?' — سُدّد منه '+fmt(paid,d.currency)+' وبقي '+fmt(left,d.currency):''}<br>
+    <div class="s">المبلغ ${fmt(d.amount,d.currency)}${equivText(d.amount,d.currency)?' ('+equivText(d.amount,d.currency)+')':''}${paid?' — سُدّد منه '+fmt(paid,d.currency)+' وبقي '+fmt(left,d.currency)+(equivText(left,d.currency)?' ('+equivText(left,d.currency)+')':''):''}<br>
     التاريخ ${fmtDate(d.date)}${d.duration?' — المدة '+esc(d.duration):''}${d.due&&!done?' — الاستحقاق '+fmtDate(d.due):''}${d.reason?'<br>السبب: '+esc(d.reason):''}</div>
     ${paid&&!done?`<div class="progress"><i style="width:${Math.min(100,paid/d.amount*100)}%"></i></div>`:''}
     ${(d.payments||[]).length?`<div class="s">الدفعات: ${d.payments.map(p=>fmt(p.amount,d.currency)+' ('+fmtDate(p.date)+')').join('، ')}</div>`:''}
@@ -209,14 +336,16 @@ function debtForm(id){
     <option value="theirs" ${d&&d.dir==='theirs'?'selected':''}>عليّ — أنا المدين (أخذت)</option></select>
   <label>اسم ${d&&d.dir==='theirs'?'الدائن':'المدين / الدائن'}</label>
   <input id="f-name" value="${d?esc(d.name):''}" placeholder="اسم الشخص">
-  <div class="two"><div><label>المبلغ</label><input id="f-amount" type="number" inputmode="decimal" min="0" step="any" value="${d?d.amount:''}"></div>
-  <div><label>العملة</label><select id="f-cur"><option value="SYP" ${!d||d.currency==='SYP'?'selected':''}>ليرة سورية</option><option value="USD" ${d&&d.currency==='USD'?'selected':''}>دولار $</option></select></div></div>
+  <div class="two"><div><label>المبلغ</label><input id="f-amount" type="number" inputmode="decimal" min="0" step="any" value="${d?d.amount:''}" oninput="updConv('f-amount','f-cur')"></div>
+  <div><label>العملة</label><select id="f-cur" onchange="updConv('f-amount','f-cur')"><option value="SYP" ${!d||d.currency==='SYP'?'selected':''}>ليرة سورية</option><option value="USD" ${d&&d.currency==='USD'?'selected':''}>دولار $</option></select></div></div>
+  <div id="conv-hint" class="convhint"></div>
   <div class="two"><div><label>تاريخ الدين</label><input id="f-date" type="date" value="${d?d.date:today()}"></div>
   <div><label>تاريخ الاستحقاق</label><input id="f-due" type="date" value="${d?d.due||'':''}"></div></div>
   <label>المدة</label><input id="f-duration" value="${d?esc(d.duration||''):''}" placeholder="مثلاً: شهر، أو حتى آخر السنة">
   <label>سبب الاستدانة</label><input id="f-reason" value="${d?esc(d.reason||''):''}" placeholder="مثلاً: أجرة بيت، علاج، شغل…">
   <div class="btnrow"><button class="btn ghost" onclick="closeSheet()">إلغاء</button>
   <button class="btn primary" onclick="saveDebt('${id||''}')">حفظ</button></div>`);
+  updConv('f-amount','f-cur');
 }
 function saveDebt(id){
   const name=$('#f-name').value.trim(),amount=parseFloat($('#f-amount').value);
@@ -233,13 +362,15 @@ function payForm(id){
   const d=S.debts.find(x=>x.id===id);
   openSheet(`<h3>دفعة سداد — ${esc(d.name)}</h3>
   <p style="color:var(--muted);margin:0">المبلغ ${fmt(d.amount,d.currency)}، سُدّد ${fmt(debtPaid(d),d.currency)}، الباقي <b>${fmt(debtLeft(d),d.currency)}</b></p>
-  <label>مبلغ الدفعة</label><input id="f-pay" type="number" inputmode="decimal" min="0" step="any" value="${debtLeft(d)}">
+  <label>مبلغ الدفعة</label><input id="f-pay" type="number" inputmode="decimal" min="0" step="any" value="${debtLeft(d)}" oninput="updConv('f-pay',null,'${d.currency}')">
+  <div id="conv-hint" class="convhint"></div>
   <label>التاريخ</label><input id="f-paydate" type="date" value="${today()}">
   <label>ملاحظة (اختياري)</label><input id="f-paynote">
   <div class="btnrow"><button class="btn ghost" onclick="closeSheet()">إلغاء</button>
   <button class="btn primary" onclick="savePay('${id}')">تسجيل الدفعة</button></div>
   ${(d.payments||[]).length?`<div class="sect">الدفعات السابقة</div>`+d.payments.map((p,i)=>`<div class="row"><div class="grow"><div class="t">${fmt(p.amount,d.currency)}</div><div class="s">${fmtDate(p.date)}${p.note?' — '+esc(p.note):''}</div></div>
   <button class="iconbtn" onclick="delPay('${id}',${i})">🗑️</button></div>`).join(''):''}`);
+  updConv('f-pay',null,d.currency);
 }
 function savePay(id){
   const d=S.debts.find(x=>x.id===id),amount=parseFloat($('#f-pay').value);
@@ -382,7 +513,9 @@ function importJSON(input){
     let data;try{data=JSON.parse(t);}catch(e){alert('هذا الملف ليس نسخة احتياطية صحيحة.');return;}
     if(!data||!Array.isArray(data.tx)){alert('هذا الملف ليس نسخة احتياطية من يومياتي.');return;}
     if(!confirm('استعادة النسخة ستستبدل بياناتك الحالية. متأكد؟'))return;
-    S=Object.assign(seed(),data);save();go('home');alert('تمت الاستعادة بنجاح ✓');
+    S=Object.assign(seed(),data);
+    if(!S.usd||!(+S.usd.buy>0&&+S.usd.sell>0))S.usd=null;
+    save();go('home');alert('تمت الاستعادة بنجاح ✓');
   });
 }
 function exportCSV(){
@@ -399,3 +532,9 @@ $('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeSheet();}
 
 render();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+/* تحديث حي تلقائي عند الفتح إن لم يوجد سعر أو مرّت ساعة على آخر تحديث */
+(function(){
+  const r=usdRate();
+  const age=r&&r.updatedAt?Date.now()-new Date(r.updatedAt).getTime():Infinity;
+  if((!r||age>60*60*1000)&&navigator.onLine!==false)fetchUsd();
+})();
